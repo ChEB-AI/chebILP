@@ -145,6 +145,11 @@ def _settings_lines(settings):
     return "".join(f":- set({k}, {v}).\n" for k, v in settings.items())
 
 
+# Integrity constraint: a clause with an empty body is never accepted, but the search still refines
+# it. Matches Popper, whose rules need a body literal; clingo cannot ground a bare head.
+_NONEMPTY_BODY_CONSTRAINT = "false :- hypothesis(_, true, _).\n"
+
+
 def _refine_block(head, units, body_preds):
     """User refinement graph: start nodes are every non-empty subset of the hypothesis units
     (the full seed and its generalizations), refined by adding one so-far-unused unary
@@ -208,6 +213,7 @@ def _assemble_runnable_b(
         + _dynamic_decls(head_name, head_arity, body_preds)
         + "\n"
         + _settings_lines(settings)
+        + _NONEMPTY_BODY_CONSTRAINT
     )
     anchor = ":- use_module(library(lists)).\n"
     body = structural_b.replace(anchor, anchor + pre, 1)
