@@ -30,8 +30,17 @@ def _make_ilp_builder(args):
 
 def _make_results_dir() -> str:
     timestamp = time.strftime("%Y%m%d_%H%M%S")
-    results_dir = os.path.join("data", "results", f"run_{timestamp}")
-    os.makedirs(results_dir, exist_ok=True)
+    base = os.path.join("data", "results", f"run_{timestamp}")
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    # runs started in the same second get a suffix instead of sharing a directory
+    results_dir, n = base, 1
+    while True:
+        try:
+            os.mkdir(results_dir)
+            break
+        except FileExistsError:
+            n += 1
+            results_dir = f"{base}_{n}"
     with open(os.path.join(results_dir, "results.json"), "w+") as f:
         f.write("")
     return results_dir
