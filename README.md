@@ -72,10 +72,9 @@ python -m chebILP.predicate_generation.generate_auxiliary_rules \
   --seed_predicates efg
 ```
 
-- `--model`: a bare Claude id runs through the local `claude` CLI and bills the logged-in Claude subscription.
-  `ANTHROPIC_API_KEY` is removed from the environment for these calls, so a key in `.env` is ignored here.
-  A `provider/name` id (e.g. `openai/gpt-4o`) uses an OpenAI-compatible endpoint set by `OPENAI_API_BASE` and `OPENAI_API_KEY`.
-  (By contrast, `select_predicates --selection_mode claude` calls the Anthropic API directly and bills `ANTHROPIC_API_KEY`.)
+- `--model`: `claude-*` -> `claude` CLI, bills against Claude subscription (overrides `ANTRHOPIC_API_KEY`)
+  `codex/*` (e.g. `codex/gpt-6.2-sol`) -> [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode), bills against ChatGPT plan
+  Other `provider/name` IDs (e.g. `openai/gpt-4o`) -> OpenAI-compatible endpoint set by `OPENAI_API_BASE` and `OPENAI_API_KEY`.
 - `--seed_predicates {none,chembl_fgs,efg}` pre-fills the library with functional groups the LLM can reuse.
 - Each class costs one LLM call. The run can be resumed; classes already in the library are skipped.
 

@@ -263,11 +263,13 @@ def main():
     )
     parser.add_argument(
         "--model",
-        default="claude-haiku-4-5",
-        help="A bare Claude id (claude-opus-5, claude-haiku-4-5) runs through the "
+        default="claude-haiku-5-5",
+        help="A bare Claude id (e.g. claude-haiku-5-5) runs through the "
         "logged-in `claude` CLI and bills your Claude subscription (set "
-        "CHEBILP_CLAUDE_CLI if it is not on PATH). A 'provider/name' id "
-        "(openai/gpt-4o) runs through an OpenAI-compatible endpoint set by "
+        "CHEBILP_CLAUDE_CLI if it is not on PATH). A codex/model id "
+        "(codex/gpt-6.2-sol) uses the Codex CLI with ChatGPT sign-in. "
+        "Other 'provider/name' IDs "
+        "(openai/gpt-4o) run through an OpenAI-compatible endpoint set by "
         "OPENAI_API_BASE and OPENAI_API_KEY.",
     )
     parser.add_argument(
@@ -286,9 +288,8 @@ def main():
         "--effort",
         choices=["low", "medium", "high", "xhigh", "max"],
         default=None,
-        help="Effort level for the `claude` CLI backend. Default: the CLI's per-model "
-        "default (medium for Opus 5.5, high for Sonnet 5.5 and Haiku 5.5). "
-        "Ignored for 'provider/name' models.",
+        help="Reasoning effort for Claude or Codex. The default depends on the model. "
+        "Ignored for OpenAI-compatible HTTP endpoints.",
     )
     args = parser.parse_args()
 

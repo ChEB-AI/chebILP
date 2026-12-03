@@ -43,7 +43,6 @@ from dataclasses import dataclass
 
 from chebILP.predicate_generation.auxiliary_predicates import sanitize_predicate_name
 from chebILP.ilp_path_manager import (
-    class_head,
     class_id_from_head,
     get_aux_class_map_path,
     get_aux_hypotheses_path,
@@ -956,45 +955,6 @@ def load_class_hypothesis(chebi_id, library_dir: str | None = None) -> dict | No
         return None
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f).get(str(chebi_id))
-
-
-HYPOTHESIS_PREFIX = "hypothesis_"
-
-
-def hypothesis_predicate(class_id) -> str:
-    """BK predicate holding a class's LLM hypothesis: ``hypothesis_<class head>``."""
-    return HYPOTHESIS_PREFIX + class_head(class_id)
-
-
-def load_hypothesis_program(
-    class_id, library_dir: str | None = None
-) -> RuleProgram | None:
-    """The class's LLM hypothesis as a rule program defining :func:`hypothesis_predicate`.
-
-    The stored clause (or, if pruning left none, the model's original) has its class head
-    renamed, so its extension can go into the BK without naming the target. Any clause clingo
-    parses is used; ``None`` if there is none or it does not parse.
-    """
-    import clingo
-    import clingo.ast
-
-    entry = load_class_hypothesis(class_id, library_dir=library_dir)
-    clause = entry and (entry.get("hypothesis") or entry.get("pruned_from"))
-    if not clause:
-        return None
-    name = hypothesis_predicate(class_id)
-    source = re.sub(rf"\b{re.escape(class_head(class_id))}(?=\s*\()", name, clause)
-    try:
-        clingo.ast.parse_string(source, lambda _: None, logger=lambda *_: None)
-    except RuntimeError:
-        logger.warning("LLM hypothesis of %s does not parse: %s", class_id, clause)
-        return None
-    return RuleProgram(
-        name=name,
-        description="LLM class hypothesis",
-        source=source,
-        source_file="<hypothesis>",
-    )
 
 
 def load_class_rules(chebi_id, library_dir: str | None = None) -> list[RuleProgram]:

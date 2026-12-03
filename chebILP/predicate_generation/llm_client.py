@@ -1,7 +1,7 @@
 """LLM access for the auxiliary-generation pipelines.
 
 Each class needs one structured answer (a :class:`~pydantic.BaseModel`).
-``structured_completion`` dispatches on the model string to one of two backends:
+``structured_completion`` dispatches on the model string to one of three backends:
 
 - **A bare model id** (``claude-opus-5``) runs through the local, already-authenticated
   ``claude`` CLI over the Claude Agent SDK: calls bill to the Claude subscription rather
@@ -10,6 +10,9 @@ Each class needs one structured answer (a :class:`~pydantic.BaseModel`).
   itself on schema mismatch. The CLI must be installed and logged in to a Claude account
   (``claude`` then ``/login``); set ``CHEBILP_CLAUDE_CLI`` to point at the binary if it is
   not on ``PATH``.
+
+- **A ``codex/model`` id** (``codex/gpt-6.2-sol``) runs through the local Codex CLI
+  with ChatGPT sign-in and uses the plan's Codex allowance.
 
 - **A ``provider/name`` id** (``openai/gpt-4o``) runs through any OpenAI-compatible HTTP
   endpoint via the ``openai`` SDK, reading ``OPENAI_API_BASE`` and ``OPENAI_API_KEY``.
@@ -23,7 +26,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
@@ -227,13 +234,22 @@ def structured_completion(
     total failure the collected attempts are attached to the raised exception as
     ``_chebilp_attempts`` so the caller can still log them.
 
-    A ``provider/name`` model id (``openai/gpt-4o``) routes to an OpenAI-compatible endpoint;
-    a bare id (``claude-opus-5``) routes to the local ``claude`` CLI. ``effort`` applies to
-    the CLI only; ``None`` leaves the CLI's per-model default.
+    ``codex/model`` selects the Codex CLI, other ``provider/name`` IDs select an OpenAI-compatible
+    endpoint, and bare IDs select the Claude CLI. ``effort`` applies to the two CLIs;
+    ``None`` leaves their per-model default.
 
     Every failure is raised as :class:`LLMCallFailed` (or its subclass :class:`ModelRefusal`).
     """
     try:
+        if model.startswith("codex/"):
+            return _codex_structured_completion(
+                model.removeprefix("codex/"),
+                system,
+                prompt,
+                schema,
+                max_retries=max_retries,
+                effort=effort,
+            )
         if "/" in model:
             return _openai_structured_completion(
                 model, system, prompt, schema, max_retries=max_retries
@@ -388,6 +404,174 @@ def _cli_structured_completion(
     exc = LLMCallFailed(f"no answer from {model}: {last_exc}")
     exc._chebilp_attempts = attempts
     raise exc from last_exc
+
+
+def _codex_structured_completion(
+    model: str,
+    system: str,
+    prompt: str,
+    schema: type[BaseModel],
+    *,
+    max_retries: int,
+    effort: str | None,
+):
+    """Run one structured turn at a time with the CLI's ChatGPT sign-in."""
+    if not model or model.startswith("-"):
+        raise LLMCallFailed("Specify a Codex model as codex/<model>.")
+    executable = shutil.which(os.environ.get("CHEBILP_CODEX_CLI") or "codex")
+    if executable is None:
+        raise LLMCallFailed("Codex CLI not found. Install it or set CHEBILP_CODEX_CLI.")
+    executable = os.path.abspath(executable)
+
+    # Keep .env keys and endpoint overrides out of the child without changing other backends.
+    api_env = {
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_API_KEY",
+        "OPENAI_API_BASE",
+        "OPENAI_BASE_URL",
+    }
+    env = {
+        key: value for key, value in os.environ.items() if key.upper() not in api_env
+    }
+    timeout = float(os.environ.get("CHEBILP_CODEX_CLI_TIMEOUT", "1200"))
+    attempts: list[dict] = []
+    last_exc: BaseException | None = None
+
+    with TemporaryDirectory(prefix="chebilp-codex-") as workdir:
+        cwd = Path(workdir)
+        run_options = dict(
+            cwd=cwd, env=env, encoding="utf-8", errors="replace", capture_output=True
+        )
+        status = subprocess.run(
+            [executable, "login", "status"], timeout=30, **run_options
+        )
+        status_lines = (status.stdout + "\n" + status.stderr).splitlines()
+        if status.returncode or "Logged in using ChatGPT" not in status_lines:
+            raise LLMCallFailed(
+                "The Codex backend requires ChatGPT sign-in. Run codex login "
+                "with your ChatGPT account and check codex login status."
+            )
+
+        schema_path = cwd / "schema.json"
+        schema_path.write_text(json.dumps(schema.model_json_schema()), encoding="utf-8")
+        output_path = cwd / "answer.json"
+        command = [
+            executable,
+            "-a",
+            "never",
+            "exec",
+            "--ignore-user-config",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--json",
+            "--model",
+            model,
+            "--output-schema",
+            str(schema_path),
+            "--output-last-message",
+            str(output_path),
+            "-c",
+            "forced_login_method=chatgpt",
+            "-c",
+            "model_provider=openai",
+            "-c",
+            'web_search="disabled"',
+            "-c",
+            "features.shell_tool=false",
+        ]
+        if effort is not None:
+            command.extend(["-c", f"model_reasoning_effort={json.dumps(effort)}"])
+        command.append("-")
+        base_prompt = (
+            "Follow the instructions below and return only the structured answer. "
+            "Work from the supplied text without using tools.\n\n"
+            f"Instructions:\n{system}\n\nRequest:\n{prompt}"
+        )
+        request = base_prompt
+        for attempt in range(max_retries):
+            output_path.unlink(missing_ok=True)
+            print(
+                f"  requesting {model} via Codex (attempt {attempt + 1}/{max_retries}, "
+                f"timeout {timeout:.0f}s)...",
+                flush=True,
+            )
+            try:
+                result = subprocess.run(
+                    command, input=request, timeout=timeout, **run_options
+                )
+            except subprocess.TimeoutExpired as e:
+                last_exc = e
+                attempts.append(
+                    {
+                        "error": f"Codex timed out after {timeout:g}s",
+                        "raw": None,
+                        "cost": None,
+                        "tokens": None,
+                    }
+                )
+                if attempt + 1 < max_retries:
+                    time.sleep(_backoff(attempt))
+                continue
+
+            tokens, error = _codex_turn_summary(result.stdout)
+            raw = (
+                output_path.read_text(encoding="utf-8") if output_path.exists() else ""
+            )
+            if result.returncode or error:
+                detail = (
+                    error or result.stderr.strip() or f"exit status {result.returncode}"
+                )
+                attempts.append(
+                    {"error": detail, "raw": raw, "cost": None, "tokens": tokens}
+                )
+                last_exc = RuntimeError(detail)
+                break
+            try:
+                parsed = schema.model_validate_json(raw)
+            except ValidationError as e:
+                attempts.append(
+                    {"error": str(e), "raw": raw, "cost": None, "tokens": tokens}
+                )
+                last_exc = e
+                request = (
+                    f"{base_prompt}\n\nThe previous response failed schema validation. "
+                    "Return a complete JSON object matching the required schema."
+                )
+                continue
+            raw = json.dumps(parsed.model_dump(), ensure_ascii=False, indent=2)
+            attempts.append({"error": None, "raw": raw, "cost": None, "tokens": tokens})
+            return parsed, raw, attempts
+
+    exc = LLMCallFailed(f"no answer from codex/{model}: {last_exc}")
+    exc._chebilp_attempts = attempts
+    raise exc from last_exc
+
+
+def _codex_turn_summary(stdout: str) -> tuple[dict | None, str | None]:
+    """Read usage and terminal errors from Codex's JSONL event stream."""
+    tokens = error = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "turn.completed" and (usage := event.get("usage")):
+            cached = usage.get("cached_input_tokens", 0)
+            tokens = {
+                "input": usage["input_tokens"] - cached,
+                "output": usage["output_tokens"],
+                "thinking": usage.get("reasoning_output_tokens", 0),
+                "cache_write": 0,
+                "cache_read": cached,
+            }
+        elif event.get("type") == "turn.failed":
+            error = (event.get("error") or {}).get("message") or "Codex turn failed."
+    return tokens, error
 
 
 def _extract_json(text: str) -> str:
