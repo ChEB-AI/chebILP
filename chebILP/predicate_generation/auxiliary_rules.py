@@ -57,7 +57,7 @@ DEFAULT_AUX_RULE_LIBRARY_DIR: str = os.path.join("data", "llm_generated_rules")
 
 # Wall-clock ceiling for a whole ``derive_rule_extensions`` call, across all of its batches.
 # Generous: it is a backstop against a program that never finishes, not a performance budget.
-DEFAULT_GROUNDING_TIMEOUT: float = 300.0
+DEFAULT_GROUNDING_TIMEOUT: float = 1200.0
 
 _NAME_RE = re.compile(r"^%\s*PREDICATE_NAME\s*:\s*(.+?)\s*$", re.IGNORECASE)
 _DESC_RE = re.compile(r"^%\s*DESCRIPTION\s*:\s*(.+?)\s*$", re.IGNORECASE)
