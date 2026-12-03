@@ -444,10 +444,10 @@ fit; only write NEW rules for properties they do not already cover.
 
         The hypothesis is grounded alongside the class's kept predicates (and their library
         dependencies), exactly as ``build_bk`` will assemble them. ``prune_hypothesis`` drops any
-        reference to a predicate that is not available, so the clause stays usable as a Popper
-        seed; if no safe clause survives, the stored hypothesis is ``None`` and the model's clause
-        is kept under ``pruned_from``. The train-F1 and clause are saved to the library's ``hypotheses.json`` for
-        ``--seed_hypothesis`` / ``--heuristic_guidance``.
+        reference to a predicate that is not available; if no safe clause survives, the stored
+        hypothesis is ``None`` and the model's clause is kept under ``pruned_from``. The train-F1
+        and clause are saved to the library's ``hypotheses.json``, from which ``build_bk`` grounds
+        the hypothesis into the BK and ``--heuristic_guidance`` reads its predicates.
         """
         raw_hypothesis = (getattr(parsed, "hypothesis", "") or "").strip()
         if not raw_hypothesis:

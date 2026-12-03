@@ -207,9 +207,7 @@ def _usage_summary(
     return tokens, cost
 
 
-# A wedged ``claude`` CLI subprocess (auth prompt, network stall, ...) otherwise blocks
-# ``asyncio.run`` forever with no error and no output, indistinguishable from a slow class.
-_CLI_TIMEOUT = float(os.environ.get("CHEBILP_CLAUDE_CLI_TIMEOUT", "300"))
+_CLI_TIMEOUT = float(os.environ.get("CHEBILP_CLAUDE_CLI_TIMEOUT", "1200"))
 
 
 def structured_completion(
@@ -297,6 +295,14 @@ def _cli_structured_completion(
                 time.sleep(wait)
             continue
         except (CLIConnectionError, ProcessError) as e:
+            # A usage-policy block comes back as an API error and repeats for the same prompt.
+            if "anthropic.com/legal/aup" in str(e):
+                attempts.append({"error": "refusal", "raw": str(e), "cost": None})
+                exc = ModelRefusal(
+                    f"{cli_model} declined this request (usage policy): {e}"
+                )
+                exc._chebilp_attempts = attempts
+                raise exc from e
             last_exc = e
             wait = _backoff(attempt - 1)
             print(
