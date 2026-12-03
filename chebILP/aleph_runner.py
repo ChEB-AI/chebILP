@@ -16,7 +16,6 @@ The clause-parsing / hypothesis-unit helpers are ported from the ``scripts/_alep
 import itertools
 import os
 import re
-import shutil
 import subprocess
 from popper.util import MAX_BODY
 
@@ -303,8 +302,8 @@ def run_ilp_training_aleph(
     """Learn one class with Aleph. Mirrors run_ilp_training_subprocess's return contract.
 
     ``aleph_stem`` is the build-time stem (``get_aleph_stem``); ``<stem>.b/.f/.n`` must exist.
-    The runnable .b (settings + optional seed graph injected) and the copied .f/.n are written
-    under ``log_dir/aleph/`` so a run is reproducible and inspectable. With ``prolog_bk_files``
+    The runnable .b (settings + optional seed graph injected) is written under ``log_dir/aleph/``,
+    and Aleph reads the examples from ``<stem>.f/.n`` in place. With ``prolog_bk_files``
     (see ``chebILP.prolog_bk``), the runnable .b keeps only the header of ``<stem>.b`` and loads
     those files in place of its facts.
 
@@ -363,10 +362,9 @@ def run_ilp_training_aleph(
     run_stem = os.path.join(run_dir, stem_name)
     with open(run_stem + ".b", "w") as f:
         f.write(runnable_b)
-    for ext in (".f", ".n"):
-        shutil.copyfile(aleph_stem + ext, run_stem + ext)
 
-    swipl_stem = os.path.abspath(run_stem).replace("\\", "/")
+    swipl_b_stem = os.path.abspath(run_stem).replace("\\", "/")
+    swipl_e_stem = os.path.abspath(aleph_stem).replace("\\", "/")
     # run_aleph.pl publishes a wall budget (= timeout, spanning the problem data load) that
     # aleph.pl enforces by polling: discontinue_search stops each search once the budget is spent
     # and the induce loop ends with it, so the run self-terminates near timeout with a printed
@@ -376,7 +374,15 @@ def run_ilp_training_aleph(
     hard_timeout = timeout + _SUBPROCESS_TIMEOUT_BUFFER
     try:
         result = subprocess.run(
-            ["swipl", "-q", "-g", f"main('{swipl_stem}')", "-t", "halt", RUN_ALEPH_PL],
+            [
+                "swipl",
+                "-q",
+                "-g",
+                f"main('{swipl_b_stem}', '{swipl_e_stem}')",
+                "-t",
+                "halt",
+                RUN_ALEPH_PL,
+            ],
             capture_output=True,
             text=True,
             cwd=ALEPH_DIR,
