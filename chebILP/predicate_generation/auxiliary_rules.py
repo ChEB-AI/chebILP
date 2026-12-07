@@ -683,23 +683,36 @@ def referenced_fact_predicates(progs, prefix: str) -> set[str]:
     return names
 
 
-_DEFINITION_INDEX_CACHE: dict[str, dict[str, list[str]]] = {}
+_DEFINITION_INDEX_CACHE: dict[str, tuple[tuple[str, ...], dict[str, list[str]]]] = {}
+
+
+def invalidate_definition_index(library_dir: str) -> None:
+    """Drop the memoised index of ``library_dir``; needed after overwriting a program in place."""
+    _DEFINITION_INDEX_CACHE.pop(library_dir, None)
 
 
 def _definition_index(library_dir: str) -> dict[str, list[str]]:
     """``{predicate: [program stem, ...]}`` over every clause head in the library.
 
     Memoised per directory: the index costs a full parse of the library (1600+ files) and
-    ``build_bk`` resolves against it once per class.
+    ``build_bk`` resolves against it once per class. The memo holds while the directory has
+    the same files, so files added or removed by any writer rebuild it; a file overwritten
+    in place does not, and its writer calls :func:`invalidate_definition_index`.
     """
-    if library_dir in _DEFINITION_INDEX_CACHE:
-        return _DEFINITION_INDEX_CACHE[library_dir]
-
     programs_dir = get_aux_programs_dir(base_dir=library_dir)
+    fnames = tuple(
+        sorted(
+            f
+            for f in os.listdir(programs_dir)
+            if f.endswith(".pl") and not f.startswith("_")
+        )
+    )
+    cached = _DEFINITION_INDEX_CACHE.get(library_dir)
+    if cached is not None and cached[0] == fnames:
+        return cached[1]
+
     index: dict[str, list[str]] = {}
-    for fname in sorted(os.listdir(programs_dir)):
-        if not fname.endswith(".pl") or fname.startswith("_"):
-            continue
+    for fname in fnames:
         with open(os.path.join(programs_dir, fname), "r", encoding="utf-8") as f:
             source = f.read()
         stem = fname[:-3]
@@ -707,7 +720,7 @@ def _definition_index(library_dir: str) -> dict[str, list[str]]:
             m = _PRED_RE.match(head)
             if m is not None and stem not in index.setdefault(m.group(1), []):
                 index[m.group(1)].append(stem)
-    _DEFINITION_INDEX_CACHE[library_dir] = index
+    _DEFINITION_INDEX_CACHE[library_dir] = (fnames, index)
     return index
 
 

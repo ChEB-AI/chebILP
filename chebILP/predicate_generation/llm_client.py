@@ -14,6 +14,9 @@ Each class needs one structured answer (a :class:`~pydantic.BaseModel`).
 - **A ``codex/model`` id** (``codex/gpt-6.2-sol``) runs through the local Codex CLI
   with ChatGPT sign-in and uses the plan's Codex allowance.
 
+Both CLI backends pause until the 5-hour usage window resets once it is at
+``CHEBILP_SESSION_LIMIT`` (default 0.9) or over, and raise once the weekly window is spent.
+
 - **A ``provider/name`` id** (``openai/gpt-4o``) runs through any OpenAI-compatible HTTP
   endpoint via the ``openai`` SDK, reading ``OPENAI_API_BASE`` and ``OPENAI_API_KEY``.
   This is the path for a self-hosted gateway (e.g. LibreChat). The endpoint need not
@@ -28,6 +31,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -85,6 +89,21 @@ def _backoff(attempt: int) -> float:
     return min(30 * 2**attempt, 300)
 
 
+def _pause_until(resets_at: float, used: float, label: str) -> None:
+    """Sleep until ``_RESET_MARGIN`` seconds past ``resets_at`` (epoch seconds)."""
+    wait = resets_at + _RESET_MARGIN - time.time()
+    if wait <= 0:
+        return
+    resume = time.strftime(
+        "%Y-%m-%d %H:%M:%S", time.localtime(resets_at + _RESET_MARGIN)
+    )
+    print(
+        f"  {label} 5-hour window at {used:.0%} (limit {_SESSION_LIMIT:.0%}); pausing until {resume}",
+        flush=True,
+    )
+    time.sleep(wait)
+
+
 def _wait_for_session_window() -> None:
     """Sleep until the 5-hour window resets if the last query found it at ``_SESSION_LIMIT`` or over."""
     global _rate_limit
@@ -102,16 +121,7 @@ def _wait_for_session_window() -> None:
         )
     if used is None or used < _SESSION_LIMIT or not resets_at:
         return
-    wait = resets_at + _RESET_MARGIN - time.time()
-    if wait > 0:
-        resume = time.strftime(
-            "%Y-%m-%d %H:%M:%S", time.localtime(resets_at + _RESET_MARGIN)
-        )
-        print(
-            f"  5-hour session window at {used:.0%} (limit {_SESSION_LIMIT:.0%}); pausing until {resume}",
-            flush=True,
-        )
-        time.sleep(wait)
+    _pause_until(resets_at, used, "Claude")
     _rate_limit = None
 
 
@@ -406,6 +416,95 @@ def _cli_structured_completion(
     raise exc from last_exc
 
 
+_CODEX_SESSION_WINDOW_MINS = 300
+
+
+def _codex_rate_limits(executable: str, cwd: Path, env: dict) -> dict | None:
+    """The account's Codex usage windows, read from ``codex app-server``; None if unavailable.
+
+    ``codex exec --json`` reports no usage, but the app server answers
+    ``account/rateLimits/read`` without spending any of it.
+    """
+    requests = [
+        {
+            "method": "initialize",
+            "id": 1,
+            "params": {"clientInfo": {"name": "chebilp", "version": "0"}},
+        },
+        {"method": "initialized"},
+        {"method": "account/rateLimits/read", "id": 2},
+    ]
+    try:
+        proc = subprocess.Popen(
+            [executable, "app-server"],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError:
+        return None
+    # The server exits on stdin EOF without answering, so stdin stays open until the reply.
+    timer = threading.Timer(30, proc.kill)
+    timer.start()
+    try:
+        proc.stdin.write("".join(json.dumps(r) + "\n" for r in requests))
+        proc.stdin.flush()
+        for line in proc.stdout:
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(message, dict) and message.get("id") == 2:
+                return (message.get("result") or {}).get("rateLimits")
+    except OSError:
+        pass
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.wait()
+    return None
+
+
+def _wait_for_codex_window(
+    executable: str, cwd: Path, env: dict, threshold: float
+) -> bool:
+    """Pause until the Codex 5-hour window resets if it is at ``threshold`` or over.
+
+    Raises :class:`LLMCallFailed` if a longer (weekly) window is spent. Returns whether it paused.
+    """
+    limits = _codex_rate_limits(executable, cwd, env)
+    if limits is None:
+        print("  could not read Codex usage limits; not pausing", flush=True)
+        return False
+    paused = False
+    for key in ("primary", "secondary"):
+        window = limits.get(key) or {}
+        used, resets_at = window.get("usedPercent"), window.get("resetsAt")
+        if used is None:
+            continue
+        used /= 100
+        if (window.get("windowDurationMins") or 0) > _CODEX_SESSION_WINDOW_MINS:
+            if used >= 1:
+                resets = (
+                    time.strftime("%Y-%m-%d %H:%M", time.localtime(resets_at))
+                    if resets_at
+                    else "unknown"
+                )
+                raise LLMCallFailed(
+                    f"weekly Codex usage limit reached (resets {resets})"
+                )
+        elif (
+            used >= threshold and resets_at and resets_at + _RESET_MARGIN > time.time()
+        ):
+            _pause_until(resets_at, used, "Codex")
+            paused = True
+    return paused
+
+
 def _codex_structured_completion(
     model: str,
     system: str,
@@ -415,7 +514,11 @@ def _codex_structured_completion(
     max_retries: int,
     effort: str | None,
 ):
-    """Run one structured turn at a time with the CLI's ChatGPT sign-in."""
+    """Run one structured turn at a time with the CLI's ChatGPT sign-in.
+
+    Hitting the 5-hour usage limit waits for its reset without using up an attempt; a spent
+    weekly limit raises.
+    """
     if not model or model.startswith("-"):
         raise LLMCallFailed("Specify a Codex model as codex/<model>.")
     executable = shutil.which(os.environ.get("CHEBILP_CODEX_CLI") or "codex")
@@ -491,7 +594,10 @@ def _codex_structured_completion(
             f"Instructions:\n{system}\n\nRequest:\n{prompt}"
         )
         request = base_prompt
-        for attempt in range(max_retries):
+        attempt = -1
+        while attempt + 1 < max_retries:
+            _wait_for_codex_window(executable, cwd, env, _SESSION_LIMIT)
+            attempt += 1
             output_path.unlink(missing_ok=True)
             print(
                 f"  requesting {model} via Codex (attempt {attempt + 1}/{max_retries}, "
@@ -528,6 +634,10 @@ def _codex_structured_completion(
                     {"error": detail, "raw": raw, "cost": None, "tokens": tokens}
                 )
                 last_exc = RuntimeError(detail)
+                # A turn refused by a full 5-hour window is retried after the reset.
+                if _wait_for_codex_window(executable, cwd, env, 1.0):
+                    attempt -= 1
+                    continue
                 break
             try:
                 parsed = schema.model_validate_json(raw)

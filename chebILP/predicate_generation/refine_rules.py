@@ -77,6 +77,7 @@ from chebILP.predicate_generation.auxiliary_rules import (
     add_rule_to_library,
     analyze_hypothesis,
     aux_rule_path,
+    invalidate_definition_index,
     load_class_hypothesis,
     load_class_rules,
     parse_rule_program,
@@ -663,6 +664,8 @@ annotated with the class, or the reverse); do not bend the predicates to fit tho
             shutil.copytree(get_aux_programs_dir(base_dir=self.lib(k - 1)), prog_dir)
         else:
             os.makedirs(prog_dir)
+        # A resumed round can rebuild the same file names with other contents.
+        invalidate_definition_index(lib)
 
         notes, reused = [], []
         for i in parsed.reuse:
@@ -694,6 +697,7 @@ annotated with the class, or the reverse); do not bend the predicates to fit tho
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(new_text)
                 rewritten.append(path)
+                invalidate_definition_index(lib)
 
         def class_programs(stems):
             self._write_class_map(lib, list(dict.fromkeys(stems)))
@@ -732,6 +736,7 @@ annotated with the class, or the reverse); do not bend the predicates to fit tho
                 originals[prog.name] = _read(path)
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(source.rstrip() + "\n")
+                invalidate_definition_index(lib)
                 stem = prog.name
             else:
                 stem, _ = add_rule_to_library(
@@ -754,6 +759,7 @@ annotated with the class, or the reverse); do not bend the predicates to fit tho
                     text = _read(p)
                     with open(p, "w", encoding="utf-8") as f:
                         f.write(_apply_renames(text, {stem: renamed_from[stem]}))
+            invalidate_definition_index(lib)
             accepted.remove(stem)
             notes.append(f"rejected {stem}: {reason}")
 
